@@ -13,6 +13,12 @@ defined( 'ABSPATH' ) || exit;
  */
 class GTM_Server_Side_Helpers {
 	/**
+	 * The loader's own route on the container host, asked where the container
+	 * URL has no path.
+	 */
+	const DIRECT_PATH = '/yrj';
+
+	/**
 	 * Enable or disable data layer ecommerce.
 	 *
 	 * @var bool
@@ -159,8 +165,8 @@ class GTM_Server_Side_Helpers {
 	 * entry and fingerprint that no update changes, so its loader address stays
 	 * the same across updates. An inline page therefore never fetches a second
 	 * copy of the protection, and a loader a browser fetched for one kind of
-	 * page never stands in for the other. The subdomain way (no path) has no
-	 * shield.
+	 * page never stands in for the other. Where the loader is asked neither
+	 * under a path nor on its own route (get_loader_way()), there is no shield.
 	 *
 	 * The entry of a page printed for the loader is made for this plugin
 	 * version too: each version writes its own query, so a composed loader a
@@ -182,8 +188,7 @@ class GTM_Server_Side_Helpers {
 			return $container_id;
 		}
 
-		$path   = wp_parse_url( self::get_gtm_container_url(), PHP_URL_PATH );
-		$shield = $shield && is_string( $path ) && '' !== rtrim( $path, '/' );
+		$shield = $shield && '' !== self::get_loader_way();
 		$file   = $shield ? self::get_gtm_container_identifier() . '.js' : '';
 
 		$container_id = self::get_cache_field(
@@ -312,6 +317,76 @@ class GTM_Server_Side_Helpers {
 		}
 
 		return $url;
+	}
+
+	/**
+	 * How pages ask for the custom loader: 'path' under the path of the
+	 * container URL, 'direct' on the loader's own route of the container
+	 * host, '' not at all.
+	 *
+	 * The direct way is for a container URL without a path, on a site whose
+	 * own address is HTTPS, with the container host under the site's host: a
+	 * browser sends such a request as same-site, and the route serves no
+	 * other. Options only, so a page and a cron run read the same.
+	 *
+	 * @return string
+	 */
+	public static function get_loader_way() {
+		if ( ! self::has_gtm_container_identifier() ) {
+			return '';
+		}
+
+		$path = wp_parse_url( self::get_gtm_container_url(), PHP_URL_PATH );
+		if ( is_string( $path ) && '' !== rtrim( $path, '/' ) ) {
+			return 'path';
+		}
+
+		$home = (string) get_option( 'home' );
+		if ( 0 !== strpos( $home, 'https://' ) ) {
+			return '';
+		}
+
+		return self::is_direct_for( wp_parse_url( $home, PHP_URL_HOST ) ) ? 'direct' : '';
+	}
+
+	/**
+	 * Can a page on this host ask the container host for the loader? The
+	 * container URL is "https://<host>" and nothing more, and that host sits
+	 * under the page's own, a leading "www." aside.
+	 *
+	 * @param  mixed $host The page's host.
+	 * @return bool
+	 */
+	public static function is_direct_for( $host ) {
+		$to = wp_parse_url( self::normalize_container_url( self::get_raw_gtm_container_url() ) );
+		if ( ! is_array( $to ) || 2 !== count( $to ) || ! isset( $to['scheme'], $to['host'] ) || 'https' !== $to['scheme'] ) {
+			return false;
+		}
+
+		$host = strtolower( (string) $host );
+		if ( 0 === strpos( $host, 'www.' ) ) {
+			$host = substr( $host, 4 );
+		}
+		if ( false === strpos( $host, '.' ) ) {
+			return false;
+		}
+
+		$end = '.' . $host;
+		$sub = strtolower( $to['host'] );
+
+		return strlen( $sub ) > strlen( $end ) && substr( $sub, -strlen( $end ) ) === $end;
+	}
+
+	/**
+	 * The address the loader's file name is appended to: the container URL,
+	 * and on the direct way the loader's route under it.
+	 *
+	 * @return string
+	 */
+	public static function get_loader_dir_url() {
+		$url = self::get_gtm_container_url();
+
+		return 'direct' === self::get_loader_way() ? $url . self::DIRECT_PATH : $url;
 	}
 
 	/**

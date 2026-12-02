@@ -44,10 +44,10 @@ class GTM_Server_Side_Frontend_Assets {
 		);
 
 		// Where the diagnostic pixel goes, and only where there is an edge
-		// worker to receive it (a container identifier is set). This is the
+		// worker to receive it (the loader is asked under a path). This is the
 		// only signal channel: nothing else on the page publishes one, so
 		// without it a cart-state failure would stay silent.
-		if ( GTM_Server_Side_Helpers::has_gtm_container_identifier() ) {
+		if ( 'path' === GTM_Server_Side_Helpers::get_loader_way() ) {
 			$prefix                 = wp_parse_url( GTM_Server_Side_Helpers::get_gtm_container_url(), PHP_URL_PATH );
 			$scripts['signal_path'] = is_string( $prefix ) ? rtrim( $prefix, '/' ) : '';
 		}

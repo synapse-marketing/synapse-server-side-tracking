@@ -7,7 +7,7 @@
  * @wordpress-plugin
  * Plugin Name:       Synapse Server-Side Tracking
  * Description:       Server-side tagging for a self-hosted Google Tag Manager server container: embeds the web GTM snippet with a custom first-party loader, enhanced ad-blocker protection and GA4 measurement recovery for hostile browser privacy modes, configures WooCommerce data layer events, and restores lost ad click IDs.
- * Version:           2.4.1
+ * Version:           2.5.0
  * Requires at least: 5.8
  * Requires PHP:      7.2
  * Update URI:        https://raw.githubusercontent.com/synapse-marketing/synapse-server-side-tracking/main/updates/manifest.json

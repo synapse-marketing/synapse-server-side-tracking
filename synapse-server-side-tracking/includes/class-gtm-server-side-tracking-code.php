@@ -49,8 +49,19 @@ class GTM_Server_Side_Tracking_Code {
 			$this->print_gtm_consent_loader();
 		}
 
-		if ( GTM_Server_Side_Helpers::has_gtm_container_identifier() ) {
-			$this->print_synapse_gtm_code();
+		// The custom loader is asked under the path of the container URL, or on
+		// the direct way: there only while the hourly check says it is served,
+		// and only from a page a browser may ask it from. Every other page
+		// prints the ordinary code, which needs no loader. The check is asked
+		// once per page, here.
+		$way    = GTM_Server_Side_Helpers::get_loader_way();
+		$served = '' !== $way && GTM_Server_Side_Shield_Check::is_served();
+		if ( 'direct' === $way && ! ( $served && $this->is_direct_page() ) ) {
+			$way = '';
+		}
+
+		if ( '' !== $way ) {
+			$this->print_synapse_gtm_code( $served );
 			return;
 		}
 
@@ -58,7 +69,25 @@ class GTM_Server_Side_Tracking_Code {
 	}
 
 	/**
-	 * Print default GTM Code.
+	 * Is this page one a browser may ask the direct way from: served over
+	 * HTTPS, on a host the container host sits under? The host is compared
+	 * only, never printed.
+	 *
+	 * @return bool
+	 */
+	private function is_direct_page() {
+		if ( ! is_ssl() || ! isset( $_SERVER['HTTP_HOST'] ) ) {
+			return false;
+		}
+
+		$host = preg_replace( '/:\d+$/', '', (string) $_SERVER['HTTP_HOST'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+
+		return GTM_Server_Side_Helpers::is_direct_for( $host );
+	}
+
+	/**
+	 * Print default GTM Code: gtm.js with the raw container id. Also what a
+	 * page prints with a container identifier set and no loader to ask.
 	 *
 	 * @return void
 	 */
@@ -66,18 +95,20 @@ class GTM_Server_Side_Tracking_Code {
 		// The container id is a JSON string literal, like in the custom loader
 		// (see js_string()). Here it is the raw "GTM-XXXX" id, which has no "&"
 		// for esc_js() to break, but the two snippets now encode it one way.
-		$id_js = self::js_string( GTM_Server_Side_Helpers::get_gtm_container_id() );
+		$id_js = self::js_string( GTM_Server_Side_Helpers::get_raw_gtm_container_id() );
 
 		// phpcs:ignore Squiz.Strings.DoubleQuoteUsage.NotRequired
-		echo "\n<script" . $this->print_tag_script_attrs() /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ . ">" . $this->get_keepalive_helper_js() /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ . "(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src='" . esc_js( GTM_Server_Side_Helpers::get_gtm_container_url() ) . '/' . esc_js( GTM_Server_Side_Helpers::get_gtm_container_identifier() ) . ".js?id='+i+dl;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer'," . $id_js /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ . ");</script>\n";
+		echo "\n<script" . $this->print_tag_script_attrs() /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ . ">" . $this->get_keepalive_helper_js() /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ . "(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src='" . esc_js( GTM_Server_Side_Helpers::get_gtm_container_url() ) . "/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer'," . $id_js /* phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped */ . ");</script>\n";
 	}
 
 	/**
 	 * Print custom-loader GTM Code.
 	 *
+	 * @param  bool $served The hourly check says the loader brings the
+	 *                      protection: the page prints the loader line alone.
 	 * @return void
 	 */
-	private function print_synapse_gtm_code() {
+	private function print_synapse_gtm_code( $served ) {
 		// The blocker probe comes first: it takes its fetch reference before any
 		// wrapper exists, so its two requests leave the browser exactly as
 		// written, which is what a content blocker has to see. The enhanced
@@ -101,11 +132,9 @@ class GTM_Server_Side_Tracking_Code {
 		// at the edge), the page prints the loader line alone and the loader
 		// brings the rest, the probe as well. Any doubt (no record, an expired
 		// one, a "no") prints everything inline, with the loader address of an
-		// inline page. Decided once per page: the loader line below asks for the
-		// shield exactly when the page relies on it.
-		$shim   = $this->get_enhanced_adblocker_shim_js();
-		$served = '' !== $shim && GTM_Server_Side_Shield_Check::is_served();
-		$head   = $served ? '' : $this->get_blocker_probe_js() . $shim . $this->get_keepalive_helper_js() . $this->get_ga4_fallback_js();
+		// inline page. Decided once per page, by the caller: the loader line
+		// below asks for the shield exactly when the page relies on it.
+		$head = $served ? '' : $this->get_blocker_probe_js() . $this->get_enhanced_adblocker_shim_js() . $this->get_keepalive_helper_js() . $this->get_ga4_fallback_js();
 
 		// The container loader closes the script and runs right after the
 		// wrappers. Nothing is loaded before it and nothing gates it.
@@ -134,7 +163,7 @@ class GTM_Server_Side_Tracking_Code {
 		// The loader line, printed on every page: a loader that fails loads
 		// nothing more.
 		// phpcs:ignore Squiz.Strings.DoubleQuoteUsage.NotRequired
-		return "(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s);j.async=true;j.src=\"" . esc_js( GTM_Server_Side_Helpers::get_gtm_container_url() ) . '/' . esc_js( GTM_Server_Side_Helpers::get_gtm_container_identifier() ) . ".js?\"+i;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer'," . $id_js . ');';
+		return "(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s);j.async=true;j.src=\"" . esc_js( GTM_Server_Side_Helpers::get_loader_dir_url() ) . '/' . esc_js( GTM_Server_Side_Helpers::get_gtm_container_identifier() ) . ".js?\"+i;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer'," . $id_js . ');';
 	}
 
 	/**

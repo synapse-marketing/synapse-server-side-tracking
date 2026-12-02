@@ -41,9 +41,10 @@
  * changed container address, identifier, container id, GA4 id or event-name
  * setting resets the record and asks again at once, and so does a changed
  * snippet placement (under "Disable" or "Plugin" no page prints the loader:
- * nothing is asked, no event is kept); a plugin version change drops the
- * record and the next run asks again; activation drops whatever a previous
- * life left; deactivation drops it and clears the event.
+ * nothing is asked, no event is kept) and a changed site address (the direct
+ * way reads it); a plugin version change drops the record and the next run
+ * asks again; activation drops whatever a previous life left; deactivation
+ * drops it and clears the event.
  *
  * A dropped record carries a generation count one higher, and a run stores
  * its answer only under the generation it asked under, read fresh from the
@@ -79,8 +80,16 @@
  * address, all autoloaded, and never asks the network. The scheduling
  * on init writes the cron option once, when the event is missing (the first
  * load after activation, after a reset or after an update); the event is kept
- * wherever a page prints the custom loader over HTTPS under a path, and
- * cleared anywhere else.
+ * wherever a page prints the custom loader over HTTPS, under a path or on
+ * the direct way, and cleared anywhere else.
+ *
+ * The direct way (a container URL without a path, see
+ * GTM_Server_Side_Helpers::get_loader_way()): the loader is asked on its own
+ * route of the container host, and the same HEAD goes there. A page prints
+ * the loader line only under a live "yes"; any other page prints the ordinary
+ * code, which asks nothing of that route. So on this way a 5xx or a 429 is a
+ * "no" at once, and a "yes" that has run out when a run gets no answer
+ * becomes a "no" as well: both purge the pages cached with the loader line.
  *
  * @package	   GTM_Server_Side
  * @subpackage GTM_Server_Side/includes
@@ -178,6 +187,7 @@ class GTM_Server_Side_Shield_Check {
 		add_action( 'update_option_' . GTM_SERVER_SIDE_FIELD_GA4_FALLBACK_ID, array( $this, 'reset' ) );
 		add_action( 'update_option_' . GTM_SERVER_SIDE_FIELD_DATA_LAYER_CUSTOM_EVENT_NAME, array( $this, 'reset' ) );
 		add_action( 'update_option_' . GTM_SERVER_SIDE_FIELD_PLACEMENT, array( $this, 'reset' ) );
+		add_action( 'update_option_home', array( $this, 'reset' ) );
 	}
 
 	/**
@@ -267,11 +277,12 @@ class GTM_Server_Side_Shield_Check {
 	}
 
 	/**
-	 * The container address, or '' when there is nothing to ask for the
-	 * shield: no custom loader, a placement under which no page prints the
-	 * loader ("Disable", "Plugin"), no container address of the site's own,
-	 * no HTTPS, or no path prefix for the shim to scope to. Options only, no
-	 * transient, so the scheduling on init costs no query.
+	 * The address the loader's file name is appended to, or '' when there is
+	 * nothing to ask for the shield: no custom loader, a placement under which
+	 * no page prints the loader ("Disable", "Plugin"), no container address of
+	 * the site's own, no HTTPS, or a container URL without a path on a site
+	 * that cannot ask the loader's own route (the direct way). Options only,
+	 * no transient, so the scheduling on init costs no query.
 	 *
 	 * @return string
 	 */
@@ -293,12 +304,11 @@ class GTM_Server_Side_Shield_Check {
 			return '';
 		}
 
-		$path = wp_parse_url( $url, PHP_URL_PATH );
-		if ( ! is_string( $path ) || '' === rtrim( $path, '/' ) ) {
+		if ( '' === GTM_Server_Side_Helpers::get_loader_way() ) {
 			return '';
 		}
 
-		return $url;
+		return GTM_Server_Side_Helpers::get_loader_dir_url();
 	}
 
 	/**
@@ -463,8 +473,16 @@ class GTM_Server_Side_Shield_Check {
 			)
 		);
 
+		$direct = 'direct' === GTM_Server_Side_Helpers::get_loader_way();
+
 		// No answer at all proves nothing: the record runs out on its own time.
+		// On the direct way a "yes" that has run out by then becomes a "no", so
+		// the pages still cached with the loader line give way to the ordinary
+		// code a fresh page prints.
 		if ( is_wp_error( $response ) ) {
+			if ( $direct && self::said_yes( self::fresh() ) && ! self::is_served() ) {
+				self::store( 'no', '', $g );
+			}
 			return;
 		}
 
@@ -472,8 +490,10 @@ class GTM_Server_Side_Shield_Check {
 		// allowance among them): the edge or a server in trouble, not a worker
 		// without the shield, and the loader fails for the visitor whatever the
 		// page printed. The record runs out on its own time, as with no answer.
+		// Not so on the direct way: the ordinary code asks nothing of the
+		// loader's route, so there it is a "no" like any other answer.
 		$status = (int) wp_remote_retrieve_response_code( $response );
-		if ( $status >= 500 || 429 === $status ) {
+		if ( ! $direct && ( $status >= 500 || 429 === $status ) ) {
 			return;
 		}
 

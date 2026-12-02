@@ -3,7 +3,7 @@ Contributors: synapse
 Tags: google tag manager, server-side tagging, sgtm, woocommerce, data layer
 Requires at least: 5.8
 Tested up to: 6.9
-Stable tag: 2.4.1
+Stable tag: 2.5.0
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -42,6 +42,18 @@ service integrations were removed; loader serving is delegated to your own
 edge infrastructure.
 
 == Changelog ==
+
+= 2.5.0 =
+* Added: the custom loader now also works with a container URL that is a
+  subdomain of the site and has no path (for example
+  https://sgtm.example.com). The site must run on HTTPS and the subdomain
+  must belong to the site's own domain. Once an hour the site asks that
+  address whether the loader is there; while the answer is yes the page
+  prints only the loader line, otherwise it prints the standard GTM snippet
+  from the same subdomain. No setting.
+* Changed: with a container identifier and a container URL without a path,
+  a page that cannot use the loader now prints the standard GTM snippet
+  instead of a loader line.
 
 = 2.4.1 =
 * Changed: only the code comments, rewritten as plain English notes on
