@@ -91,6 +91,22 @@
  * "no" at once, and a "yes" that has run out when a run gets no answer
  * becomes a "no" as well: both purge the pages cached with the loader line.
  *
+ * The same run learns whether the server container is paused: an address that
+ * belongs to a paused container answers 429 with the header X-Synapse-State:
+ * suspended. The record then says "paused", bound to the container URL, and
+ * while it does a page prints no GTM snippet at all, so the site loads nothing
+ * from that container. A site whose pages print a snippet from a container URL
+ * of its own but ask for no custom loader (no identifier, the GTM4WP
+ * placement) is asked the same question at <container URL>/healthy. There a
+ * 410, the answer on a domain the container's plan does not cover, reads as
+ * paused as well, and no other answer means anything. A "paused" holds 90 minutes and
+ * is asked again every few minutes, so the snippet comes back soon after the
+ * container runs again; with WP-Cron stalled it runs out and the pages print
+ * the snippet as before. An answer that proves nothing (none at all, a 5xx, a
+ * 429 without the header) leaves a "paused" as it is. The pages cached before
+ * a "paused", and the ones cached during it, are purged when it begins and
+ * when it ends.
+ *
  * @package	   GTM_Server_Side
  * @subpackage GTM_Server_Side/includes
  */
@@ -110,9 +126,10 @@ class GTM_Server_Side_Shield_Check {
 
 	/**
 	 * The option holding the record:
-	 * array( 'v' => 'yes'|'no', 'until' => <unix time>, 'fp' => <md5 of the address asked, '' for a "no">,
+	 * array( 'v' => 'yes'|'no'|'paused', 'until' => <unix time>,
+	 *        'fp' => <md5 of the address asked, of the container URL for a "paused", '' for a "no">,
 	 *        'g' => <generation: counted up each time the record is dropped>,
-	 *        'y' => 1 while pages printed for the loader may sit in a page cache, 0 once purged ).
+	 *        'y' => 1 while pages printed under another answer may sit in a page cache, 0 once purged ).
 	 * A record without 'g' or 'y' reads as generation 0 and, when it says "yes", as pages that may be cached. A
 	 * key this version does not write is never read.
 	 */
@@ -124,7 +141,19 @@ class GTM_Server_Side_Shield_Check {
 	const HEADER = 'x-synapse-shield';
 
 	/**
-	 * How long a "yes" holds, in seconds (an hourly renewal plus slack).
+	 * The header, and its value, of a paused container's answer (a 429).
+	 */
+	const STATE_HEADER = 'x-synapse-state';
+	const STATE_PAUSED = 'suspended';
+
+	/**
+	 * Where a container is asked about itself, under its URL.
+	 */
+	const STATE_PATH = '/healthy';
+
+	/**
+	 * How long a "yes" or a "paused" holds, in seconds (an hourly renewal
+	 * plus slack).
 	 */
 	const TTL_YES = 5400;
 
@@ -137,6 +166,11 @@ class GTM_Server_Side_Shield_Check {
 	 * Seconds until the first hourly run once there is an address to ask.
 	 */
 	const DELAY = 60;
+
+	/**
+	 * Seconds until a paused container is asked again.
+	 */
+	const DELAY_PAUSED = 300;
 
 	/**
 	 * The worker's contract for the values the loader's query carries
@@ -214,14 +248,39 @@ class GTM_Server_Side_Shield_Check {
 	}
 
 	/**
-	 * A well-formed "yes" that has not run out (its binding is checked by the
-	 * caller).
+	 * Is the server container behind the container URL paused? Then a page
+	 * prints no GTM snippet.
 	 *
-	 * @param  mixed $record The option's value.
+	 * One autoloaded option read and the settings. Anything but a live
+	 * "paused" bound to the current container URL is no.
+	 *
 	 * @return bool
 	 */
-	private static function live( $record ) {
-		return is_array( $record ) && isset( $record['v'], $record['until'], $record['fp'] ) && 'yes' === $record['v'] && is_string( $record['fp'] ) && (int) $record['until'] > time();
+	public static function is_paused() {
+		return self::is_paused_for( get_option( self::OPTION ), self::container() );
+	}
+
+	/**
+	 * Does the record hold a live "paused" for this container URL?
+	 *
+	 * @param  mixed  $record    The option's value.
+	 * @param  string $container The container URL, '' for none.
+	 * @return bool
+	 */
+	private static function is_paused_for( $record, $container ) {
+		return '' !== $container && self::live( $record, 'paused' ) && md5( $container ) === $record['fp'];
+	}
+
+	/**
+	 * A well-formed answer of this kind that has not run out (its binding is
+	 * checked by the caller).
+	 *
+	 * @param  mixed  $record The option's value.
+	 * @param  string $v      'yes' or 'paused'.
+	 * @return bool
+	 */
+	private static function live( $record, $v = 'yes' ) {
+		return is_array( $record ) && isset( $record['v'], $record['until'], $record['fp'] ) && $v === $record['v'] && is_string( $record['fp'] ) && (int) $record['until'] > time();
 	}
 
 	/**
@@ -233,6 +292,17 @@ class GTM_Server_Side_Shield_Check {
 	 */
 	private static function said_yes( $record ) {
 		return is_array( $record ) && isset( $record['v'] ) && 'yes' === $record['v'];
+	}
+
+	/**
+	 * Did the record say "paused" at all (live, run out or unbound)? Such a
+	 * record means pages printed without a snippet may sit in a page cache.
+	 *
+	 * @param  mixed $record The option's value.
+	 * @return bool
+	 */
+	private static function said_paused( $record ) {
+		return is_array( $record ) && isset( $record['v'] ) && 'paused' === $record['v'];
 	}
 
 	/**
@@ -274,6 +344,42 @@ class GTM_Server_Side_Shield_Check {
 		wp_cache_delete( 'alloptions', 'options' );
 
 		return get_option( self::OPTION );
+	}
+
+	/**
+	 * The container URL the site's pages load GTM from, or '' when they load
+	 * it from nowhere or from a container that is not asked about itself: the
+	 * placement "Disable", no container address of the site's own, no HTTPS.
+	 * Options only.
+	 *
+	 * @return string
+	 */
+	private static function container() {
+		if ( ! in_array( GTM_Server_Side_Helpers::get_option_container_placement(), array( GTM_SERVER_SIDE_FIELD_PLACEMENT_VALUE_CODE, GTM_SERVER_SIDE_FIELD_PLACEMENT_VALUE_PLUGIN, GTM_SERVER_SIDE_FIELD_PLACEMENT_VALUE_GTM_CONSENT ), true ) ) {
+			return '';
+		}
+
+		$url = GTM_Server_Side_Helpers::normalize_container_url( GTM_Server_Side_Helpers::get_raw_gtm_container_url() );
+
+		return 0 === strpos( $url, 'https://' ) ? $url : '';
+	}
+
+	/**
+	 * The address a run asks: the loader's where a page may ask for one
+	 * (address()), else the container's own (STATE_PATH), '' when there is
+	 * neither.
+	 *
+	 * @return string
+	 */
+	private static function question() {
+		$address = self::address();
+		if ( '' !== $address ) {
+			return $address;
+		}
+
+		$url = self::container();
+
+		return '' === $url ? '' : $url . self::STATE_PATH;
 	}
 
 	/**
@@ -359,16 +465,16 @@ class GTM_Server_Side_Shield_Check {
 	}
 
 	/**
-	 * Keep the hourly event in step with the settings: scheduled while a page
-	 * prints a custom loader that can be asked for the shield, cleared when
-	 * none does. The cron option is autoloaded, so this costs no query on an
+	 * Keep the hourly event in step with the settings: scheduled while the
+	 * pages load GTM from a container that can be asked, cleared when they do
+	 * not. The cron option is autoloaded, so this costs no query on an
 	 * ordinary page.
 	 *
 	 * @return void
 	 */
 	public function schedule() {
 		$next = wp_next_scheduled( self::HOOK );
-		if ( '' === self::target() ) {
+		if ( '' === self::container() ) {
 			if ( $next ) {
 				wp_clear_scheduled_hook( self::HOOK );
 			}
@@ -394,7 +500,7 @@ class GTM_Server_Side_Shield_Check {
 		update_option( self::OPTION, self::dropped( get_option( self::OPTION ) ), true );
 		self::purge_if_owed();
 		wp_clear_scheduled_hook( self::HOOK );
-		if ( '' !== self::target() ) {
+		if ( '' !== self::container() ) {
 			wp_schedule_event( time(), 'hourly', self::HOOK );
 		}
 	}
@@ -426,8 +532,8 @@ class GTM_Server_Side_Shield_Check {
 
 	/**
 	 * A "no" that has already run out, one generation up, remembering whether
-	 * pages printed for the loader may sit in a cache: what a reset, an update,
-	 * an activation and a deactivation write.
+	 * pages printed for the loader, or without a snippet, may sit in a cache:
+	 * what a reset, an update, an activation and a deactivation write.
 	 *
 	 * @param  mixed $record The option's value before.
 	 * @return array
@@ -438,25 +544,39 @@ class GTM_Server_Side_Shield_Check {
 			'until' => 0,
 			'fp'	=> '',
 			'g'		=> self::generation( $record ) + 1,
-			'y'		=> self::may_cache( $record ) ? 1 : 0,
+			'y'		=> self::may_cache( $record ) || self::said_paused( $record ) ? 1 : 0,
 		);
 	}
 
 	/**
-	 * The hourly run: one HEAD of the loader address, three seconds at most,
-	 * no redirects, no cookies, the answer capped at 16 KB, through the safe
-	 * variant (an address that resolves to a local or private host is refused
-	 * there, and reads as no answer). The address asked is the one a page
-	 * printed for the loader asks for.
+	 * The hourly run: one question, and while the container is paused the
+	 * next one sooner, so the snippet comes back soon after it runs again.
+	 * WordPress refuses that event when the hourly one is due a few minutes
+	 * after it, and then the hourly one asks.
 	 *
 	 * @return void
 	 */
 	public function run() {
-		$g		 = self::generation( get_option( self::OPTION ) );
-		$address = self::address();
+		$this->ask();
+		if ( self::is_paused() ) {
+			wp_schedule_single_event( time() + self::DELAY_PAUSED, self::HOOK );
+		}
+	}
 
-		// Nothing to ask for the shield: a "no", since the settings decide it,
-		// not the network.
+	/**
+	 * The question: one HEAD, three seconds at most, no redirects, no cookies,
+	 * the answer capped at 16 KB, through the safe variant (an address that
+	 * resolves to a local or private host is refused there, and reads as no
+	 * answer). The address asked is the one a page printed for the loader asks
+	 * for, or the container's own where no page asks for a loader.
+	 *
+	 * @return void
+	 */
+	private function ask() {
+		$g		 = self::generation( get_option( self::OPTION ) );
+		$address = self::question();
+
+		// Nothing to ask: a "no", since the settings decide it, not the network.
 		if ( '' === $address ) {
 			self::store( 'no', '', $g );
 			return;
@@ -472,6 +592,29 @@ class GTM_Server_Side_Shield_Check {
 				'limit_response_size' => 16384,
 			)
 		);
+
+		// A paused container says so itself, on whichever address was asked.
+		// The address may have changed while the answer is on its way (below).
+		if ( self::says_paused( $response, $address ) ) {
+			if ( $address === self::question() ) {
+				self::store( 'paused', self::container(), $g );
+			}
+			return;
+		}
+
+		// An answer that proves nothing (none at all, a 5xx, another 429)
+		// leaves a known "paused" as it is.
+		$status = (int) wp_remote_retrieve_response_code( $response );
+		if ( self::is_paused() && ( is_wp_error( $response ) || $status >= 500 || 429 === $status ) ) {
+			return;
+		}
+
+		// No page asks for a loader: a "no", since the settings decide it, not
+		// the network.
+		if ( $address !== self::address() && $address === self::question() ) {
+			self::store( 'no', '', $g );
+			return;
+		}
 
 		$direct = 'direct' === GTM_Server_Side_Helpers::get_loader_way();
 
@@ -492,7 +635,6 @@ class GTM_Server_Side_Shield_Check {
 		// page printed. The record runs out on its own time, as with no answer.
 		// Not so on the direct way: the ordinary code asks nothing of the
 		// loader's route, so there it is a "no" like any other answer.
-		$status = (int) wp_remote_retrieve_response_code( $response );
 		if ( ! $direct && ( $status >= 500 || 429 === $status ) ) {
 			return;
 		}
@@ -506,6 +648,33 @@ class GTM_Server_Side_Shield_Check {
 		}
 
 		self::store( self::says_yes( $response ) ? 'yes' : 'no', $address, $g );
+	}
+
+	/**
+	 * Does the answer come from a paused container? 429 and X-Synapse-State:
+	 * suspended; a 429 without the header is another refusal. On the
+	 * container's own address a 410 as well: its plan does not cover the
+	 * domain.
+	 *
+	 * @param  array|WP_Error $response The wp_safe_remote_head() result.
+	 * @param  string         $address  The address asked.
+	 * @return bool
+	 */
+	private static function says_paused( $response, $address ) {
+		$status = (int) wp_remote_retrieve_response_code( $response );
+		if ( 410 === $status ) {
+			return self::container() . self::STATE_PATH === $address;
+		}
+		if ( 429 !== $status ) {
+			return false;
+		}
+
+		$header = wp_remote_retrieve_header( $response, self::STATE_HEADER );
+		if ( is_array( $header ) ) {
+			$header = count( $header ) ? $header[0] : '';
+		}
+
+		return self::STATE_PAUSED === strtolower( trim( (string) $header ) );
 	}
 
 	/**
@@ -619,10 +788,13 @@ class GTM_Server_Side_Shield_Check {
 	 * after pages printed for the loader purges the page caches. A "yes" after
 	 * anything but a "yes" purges them too, once the record is written: the
 	 * pages cached until then are the long ones, and the ones rendered after
-	 * the purge are short.
+	 * the purge are short. A "paused" purges them unless the record already
+	 * holds a live one for the same container, and so does any other answer
+	 * after a "paused": the pages differ by the whole snippet.
 	 *
-	 * @param  string $v	   'yes' or 'no'.
-	 * @param  string $address The address asked ('' for a "no" without one).
+	 * @param  string $v	   'yes', 'no' or 'paused'.
+	 * @param  string $address The address asked ('' for a "no" without one);
+	 *                         for a "paused" the container URL.
 	 * @param  int	  $g	   The generation of the record when the run began.
 	 * @return void
 	 */
@@ -632,14 +804,15 @@ class GTM_Server_Side_Shield_Check {
 			return;
 		}
 		$turn = 'yes' === $v && ! self::said_yes( $record );
+		$owed = self::may_cache( $record ) || ( 'paused' === $v ? ! self::is_paused_for( $record, $address ) : self::said_paused( $record ) );
 		update_option(
 			self::OPTION,
 			array(
 				'v'		=> $v,
-				'until' => time() + ( 'yes' === $v ? self::TTL_YES : self::TTL_NO ),
-				'fp'	=> 'yes' === $v ? md5( $address ) : '',
+				'until' => time() + ( 'no' === $v ? self::TTL_NO : self::TTL_YES ),
+				'fp'	=> 'no' === $v ? '' : md5( $address ),
 				'g'		=> $g,
-				'y'		=> ( 'yes' === $v || self::may_cache( $record ) ) ? 1 : 0,
+				'y'		=> ( 'yes' === $v || $owed ) ? 1 : 0,
 			),
 			true
 		);
@@ -651,8 +824,8 @@ class GTM_Server_Side_Shield_Check {
 	}
 
 	/**
-	 * Purge the page caches when pages printed for the loader may sit in one
-	 * and the record does not say "yes", and note the purge in the record. The
+	 * Purge the page caches when pages printed under another answer may sit in
+	 * one and the record does not say "yes", and note the purge in the record. The
 	 * record is read again, so what is purged for is what the option holds now.
 	 * The purge takes its seconds; the note goes on the record the purge is
 	 * decided for, read fresh from the database afterwards: a record written
@@ -668,7 +841,7 @@ class GTM_Server_Side_Shield_Check {
 		}
 		self::purge_page_caches();
 		$now = self::fresh();
-		if ( ! is_array( $now ) || self::generation( $now ) !== self::generation( $record ) || self::said_yes( $now ) ) {
+		if ( ! is_array( $now ) || self::generation( $now ) !== self::generation( $record ) || self::said_yes( $now ) || self::said_paused( $now ) !== self::said_paused( $record ) ) {
 			return;
 		}
 		$now['y'] = 0;

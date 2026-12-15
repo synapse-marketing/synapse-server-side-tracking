@@ -54,6 +54,11 @@ class GTM_Server_Side_Tracking_Gtm4wp {
 	 * @return void
 	 */
 	public function wp_head() {
+		// No snippet while the server container is paused.
+		if ( GTM_Server_Side_Shield_Check::is_paused() ) {
+			return;
+		}
+
 		ob_start();
 
 		if ( function_exists( 'gtm4wp_wp_header_begin' ) ) {
@@ -71,6 +76,10 @@ class GTM_Server_Side_Tracking_Gtm4wp {
 	 * @return string
 	 */
 	public function gtm4wp_get_the_gtm_tag( $html ) {
+		if ( GTM_Server_Side_Shield_Check::is_paused() ) {
+			return '';
+		}
+
 		$domain = $this->get_gtm_container_domain();
 		$id     = GTM_Server_Side_Helpers::get_raw_gtm_container_id();
 

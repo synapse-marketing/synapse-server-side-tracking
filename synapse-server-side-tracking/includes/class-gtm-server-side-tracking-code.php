@@ -45,6 +45,11 @@ class GTM_Server_Side_Tracking_Code {
 			}
 		}
 
+		// No snippet while the server container is paused.
+		if ( GTM_Server_Side_Shield_Check::is_paused() ) {
+			return;
+		}
+
 		if ( GTM_Server_Side_Helpers::is_enable_placement_gtm_consent() ) {
 			$this->print_gtm_consent_loader();
 		}

@@ -3,7 +3,7 @@ Contributors: synapse
 Tags: google tag manager, server-side tagging, sgtm, woocommerce, data layer
 Requires at least: 5.8
 Tested up to: 6.9
-Stable tag: 2.5.0
+Stable tag: 2.6.0
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -42,6 +42,12 @@ service integrations were removed; loader serving is delegated to your own
 edge infrastructure.
 
 == Changelog ==
+
+= 2.6.0 =
+* Added: while the server container behind the container URL is paused, the
+  pages print no GTM snippet, so the site loads nothing from it. The site
+  asks the container once an hour, and every few minutes while it is paused;
+  the snippet comes back by itself when the container runs again. No setting.
 
 = 2.5.0 =
 * Added: the custom loader now also works with a container URL that is a
